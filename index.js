@@ -37,6 +37,7 @@ React to what is happening in the story and in this conversation.`;
     ver: 2,
     systemPrompt: DEFAULT_PROMPT,
     groupPrompt: DEFAULT_GROUP_PROMPT,
+    groups: {},    // { [cardKey]: [{id, name, members:[contact names]}] } custom group texts
     casts: {},     // { [cardKey]: [{name, note}] } extra people living in one card
     selected: {},  // { [cardKey]: contact name | '*' } last chosen contact
     threads: {},   // { [key]: [{role:'user'|'char', from, text, ts}] }
@@ -44,7 +45,7 @@ React to what is happening in the story and in this conversation.`;
   };
 
   let busy = false;
-  let panel, fab, msgsEl, nameEl, inputEl, sendBtn, contactEl, castBtn, castEl, castText;
+  let panel, fab, msgsEl, nameEl, inputEl, sendBtn, contactEl, castBtn, castEl, castText, groupsBtn, groupsEl;
 
   const ctx = () => SillyTavern.getContext();
   const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -86,6 +87,17 @@ React to what is happening in the story and in this conversation.`;
     const cardKey = ch.avatar || ch.name;
     const cts = contactsFor(ch, cardKey);
     const sel = s.selected[cardKey];
+    if (typeof sel === 'string' && sel.startsWith('g:')) {
+      const g = (s.groups[cardKey] || []).find(x => 'g:' + x.id === sel);
+      const ms = g ? cts.filter(ct => g.members.includes(ct.name)) : [];
+      if (g && ms.length >= 2) {
+        return {
+          key: cardKey + '::' + sel, name: g.name, kind: 'group',
+          members: ms.map(ct => ({ name: ct.name, card: pseudoCard(ch, ct) })),
+          cardKey, contacts: cts, selected: sel,
+        };
+      }
+    }
     if (sel === '*' && cts.length > 1) {
       return {
         key: cardKey + '::*', name: ch.name + ' & co', kind: 'group',
@@ -239,6 +251,7 @@ React to what is happening in the story and in this conversation.`;
     const cts = contactsFor(ch, cardKey);
     const out = cts.map(ct => ({ key: ct.main ? cardKey : cardKey + '::' + ct.name, label: ct.name }));
     if (cts.length > 1) out.push({ key: cardKey + '::*', label: 'the card\'s group text', group: true });
+    for (const g of (s.groups[cardKey] || [])) out.push({ key: cardKey + '::g:' + g.id, label: g.name, group: true });
     return out;
   }
 
@@ -364,13 +377,16 @@ React to what is happening in the story and in this conversation.`;
   function renderHeader(t) {
     contactEl.innerHTML = '';
     if (!t || !t.contacts) {
-      contactEl.style.display = 'none'; castBtn.style.display = 'none';
+      contactEl.style.display = 'none'; castBtn.style.display = 'none'; groupsBtn.style.display = 'none';
       nameEl.style.display = '';
       nameEl.textContent = t ? '👥 ' + t.name : 'No chat';
       return;
     }
-    nameEl.style.display = 'none'; contactEl.style.display = ''; castBtn.style.display = '';
+    nameEl.style.display = 'none'; contactEl.style.display = ''; castBtn.style.display = ''; groupsBtn.style.display = '';
     for (const ct of t.contacts) contactEl.add(new Option(ct.name, ct.name));
+    for (const g of (S().groups[t.cardKey] || [])) {
+      if (g.members.filter(n => t.contacts.some(c => c.name === n)).length >= 2) contactEl.add(new Option('👥 ' + g.name, 'g:' + g.id));
+    }
     if (t.contacts.length > 1) contactEl.add(new Option('👥 Everyone', '*'));
     contactEl.value = t.selected;
   }
@@ -383,6 +399,94 @@ React to what is happening in the story and in this conversation.`;
     castEl.classList.add('phl-open');
     castText.focus();
   }
+  function mk(tag, cls, text) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function openGroups() {
+    const t = target();
+    if (!t || !t.cardKey) return;
+    groupsEl.classList.add('phl-open');
+    renderGroups(t);
+  }
+  function closeGroups() { groupsEl.classList.remove('phl-open'); render(); }
+
+  // list view (editId undefined) or editor (editId '' = new group, otherwise that group's id)
+  function renderGroups(t, editId) {
+    const s = S();
+    const list = (s.groups[t.cardKey] ||= []);
+    groupsEl.innerHTML = '';
+    groupsEl.appendChild(mk('b', '', 'Group chats'));
+
+    if (t.contacts.length < 2) {
+      groupsEl.appendChild(mk('small', '', 'Add people to this card first (the 👥 button), then you can make groups from them.'));
+      const close = mk('button', 'phl-btn', 'Close'); close.onclick = closeGroups;
+      groupsEl.appendChild(close);
+      return;
+    }
+
+    if (editId !== undefined) {
+      const g = list.find(x => x.id === editId) || { id: '', name: '', members: [] };
+      const nameIn = mk('input', 'phl-group-name'); nameIn.placeholder = 'Group name'; nameIn.value = g.name;
+      groupsEl.appendChild(nameIn);
+      groupsEl.appendChild(mk('small', '', 'Pick at least two people. You are always in the group.'));
+      const box = mk('div', 'phl-group-members');
+      const checks = [];
+      for (const ct of t.contacts) {
+        const row = mk('label', 'phl-group-row');
+        const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = g.members.includes(ct.name);
+        checks.push([ct.name, cb]);
+        row.append(cb, mk('span', '', ct.name));
+        box.appendChild(row);
+      }
+      groupsEl.appendChild(box);
+      const row = mk('div', 'phl-cast-row');
+      const cancel = mk('button', 'phl-btn', 'Cancel'); cancel.onclick = () => renderGroups(t);
+      const saveB = mk('button', 'phl-btn phl-primary', 'Save');
+      saveB.onclick = () => {
+        const members = checks.filter(([, cb]) => cb.checked).map(([n]) => n);
+        if (members.length < 2) { toastr.warning('Pick at least two people.'); return; }
+        const name = nameIn.value.trim() || 'Group ' + (list.length + (g.id ? 0 : 1));
+        if (g.id) { g.name = name; g.members = members; }
+        else {
+          const ng = { id: Date.now().toString(36), name, members };
+          list.push(ng); s.selected[t.cardKey] = 'g:' + ng.id;
+        }
+        save(); closeGroups();
+      };
+      row.append(cancel, saveB);
+      groupsEl.appendChild(row);
+      return;
+    }
+
+    if (!list.length) groupsEl.appendChild(mk('small', '', 'No groups yet.'));
+    const box = mk('div', 'phl-group-members');
+    for (const g of list) {
+      const row = mk('div', 'phl-group-row');
+      const label = mk('span', 'phl-group-label', `${g.name} (${g.members.join(', ')})`);
+      const edit = mk('button', 'phl-icon', '✏️'); edit.title = 'Edit'; edit.onclick = () => renderGroups(t, g.id);
+      const del = mk('button', 'phl-icon', '🗑'); del.title = 'Delete';
+      del.onclick = () => {
+        if (!confirm(`Delete the group "${g.name}" and its messages?`)) return;
+        s.groups[t.cardKey] = list.filter(x => x.id !== g.id);
+        delete s.threads[t.cardKey + '::g:' + g.id];
+        if (s.selected[t.cardKey] === 'g:' + g.id) delete s.selected[t.cardKey];
+        save(); renderGroups(target() || t);
+      };
+      row.append(label, edit, del);
+      box.appendChild(row);
+    }
+    groupsEl.appendChild(box);
+    const row = mk('div', 'phl-cast-row');
+    const close = mk('button', 'phl-btn', 'Close'); close.onclick = closeGroups;
+    const add = mk('button', 'phl-btn phl-primary', '+ New group'); add.onclick = () => renderGroups(t, '');
+    row.append(close, add);
+    groupsEl.appendChild(row);
+  }
+
   function saveCast() {
     const t = target();
     if (!t || !t.cardKey) return;
@@ -399,7 +503,7 @@ React to what is happening in the story and in this conversation.`;
     }
     const s = S();
     s.casts[t.cardKey] = cast;
-    if (s.selected[t.cardKey] && s.selected[t.cardKey] !== '*' && !seen.has(String(s.selected[t.cardKey]).toLowerCase()) && s.selected[t.cardKey].toLowerCase() !== mainName) {
+    if (s.selected[t.cardKey] && s.selected[t.cardKey] !== '*' && !String(s.selected[t.cardKey]).startsWith('g:') && !seen.has(String(s.selected[t.cardKey]).toLowerCase()) && s.selected[t.cardKey].toLowerCase() !== mainName) {
       delete s.selected[t.cardKey];
     }
     save();
@@ -466,6 +570,7 @@ React to what is happening in the story and in this conversation.`;
         <span class="phl-name"></span>
         <select class="phl-contact" title="Who to text"></select>
         <button class="phl-cast-btn" title="Edit the cast (other people on this card)">👥</button>
+        <button class="phl-groups-btn" title="Group chats">💬</button>
         <button class="phl-reroll" title="Reroll last reply">🔄</button>
         <button class="phl-clear" title="Clear thread">🗑</button>
         <button class="phl-close" title="Close">✕</button>
@@ -475,6 +580,7 @@ React to what is happening in the story and in this conversation.`;
         <textarea placeholder="Text…"></textarea>
         <button class="phl-send">Send</button>
       </div>
+      <div class="phl-groups"></div>
       <div class="phl-cast">
         <b>People on this card</b>
         <small>One per line. Optionally add a short description after a colon, e.g.<br>Mara: the sharp-tongued innkeeper</small>
@@ -496,6 +602,9 @@ React to what is happening in the story and in this conversation.`;
       if (!t || !t.cardKey) return;
       S().selected[t.cardKey] = contactEl.value; save(); render();
     };
+    groupsBtn = panel.querySelector('.phl-groups-btn');
+    groupsEl = panel.querySelector('.phl-groups');
+    groupsBtn.onclick = openGroups;
     castBtn.onclick = openCast;
     panel.querySelector('.phl-cast-save').onclick = saveCast;
     panel.querySelector('.phl-cast-cancel').onclick = () => castEl.classList.remove('phl-open');

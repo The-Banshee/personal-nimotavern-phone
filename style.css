@@ -76,3 +76,27 @@
   background: rgba(255,255,255,.1); color: inherit;
 }
 .phl-cast-row .phl-cast-save { background: linear-gradient(135deg, #67408E, #4E70B0); color: #E3D8EE; }
+
+.phl-groups {
+  position: absolute; left: 0; right: 0; top: 41px; bottom: 0; z-index: 2;
+  display: none; flex-direction: column; gap: 8px; padding: 12px; background: #14101a; overflow-y: auto;
+}
+.phl-groups.phl-open { display: flex; }
+.phl-groups small { opacity: .65; }
+.phl-group-name {
+  border-radius: 10px; padding: 7px 10px; background: rgba(255,255,255,.06);
+  color: inherit; border: 1px solid rgba(180,150,200,.3);
+}
+.phl-group-members { display: flex; flex-direction: column; gap: 4px; }
+.phl-group-row {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 10px;
+  background: rgba(255,255,255,.05); cursor: pointer;
+}
+.phl-group-label { flex: 1; font-size: .9em; }
+.phl-icon { background: none; border: none; color: inherit; cursor: pointer; opacity: .8; }
+.phl-icon:hover { opacity: 1; }
+.phl-btn {
+  border: none; border-radius: 10px; padding: 6px 14px; cursor: pointer;
+  background: rgba(255,255,255,.1); color: inherit;
+}
+.phl-btn.phl-primary { background: linear-gradient(135deg, #67408E, #4E70B0); color: #E3D8EE; }
