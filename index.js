@@ -29,8 +29,12 @@ React to what is happening in the story and in this conversation.`;
     quietEnd: 8,
     dailyCap: 6,
     historyDepth: 12,
-    storyDepth: 6,
-    maxTokens: 300,
+    storyDepth: 20,      // main-chat messages the phone characters can see
+    storyChars: 1000,    // max characters kept per main-chat message
+    inject: true,        // feed recent phone texts back into the main chat
+    injectCount: 12,     // how many recent phone lines to feed back
+    maxTokens: 600,
+    ver: 2,
     systemPrompt: DEFAULT_PROMPT,
     groupPrompt: DEFAULT_GROUP_PROMPT,
     casts: {},     // { [cardKey]: [{name, note}] } extra people living in one card
@@ -49,10 +53,16 @@ React to what is happening in the story and in this conversation.`;
     const c = ctx();
     if (!c.extensionSettings[MODULE]) c.extensionSettings[MODULE] = structuredClone(DEFAULTS);
     const s = c.extensionSettings[MODULE];
+    const oldVer = s.ver || 0;
     for (const k of Object.keys(DEFAULTS)) if (s[k] === undefined) s[k] = structuredClone(DEFAULTS[k]);
+    if (oldVer < 2) {            // earlier defaults were too small: replies got cut, context was thin
+      s.maxTokens = Math.max(s.maxTokens, 600);
+      s.storyDepth = Math.max(s.storyDepth, 20);
+      s.ver = 2;
+    }
     return s;
   }
-  const save = () => ctx().saveSettingsDebounced();
+  const save = () => { ctx().saveSettingsDebounced(); updateInjection(); };
 
   // The "target" is whatever the phone is currently talking to: one character or one group.
   function target() {
@@ -131,7 +141,7 @@ React to what is happening in the story and in this conversation.`;
     const story = (x.chat || [])
       .filter(m => !m.is_system && m.mes)
       .slice(-s.storyDepth)
-      .map(m => `${m.name}: ${cut(m.mes, 400)}`)
+      .map(m => `${m.name}: ${cut(m.mes, s.storyChars)}`)
       .join('\n');
 
     const msgs = thread(t.key).slice(-s.historyDepth)
@@ -139,6 +149,15 @@ React to what is happening in the story and in this conversation.`;
       .join('\n');
 
     const now = new Date().toLocaleString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+    const up = (x.powerUserSettings && x.powerUserSettings.persona_description) || '';
+    const who = group ? 'Everyone texting' : t.name;
+    const continuity =
+      `[Continuity] This text conversation happens at the same moment as the latest events of the main story above. ` +
+      `${who} knows what they have actually witnessed or been told in that story, answers with that knowledge ` +
+      `(referring to specific events, people and places from it), and never contradicts it. ` +
+      `If they are in the middle of a scene, their texts reflect what they are doing or feeling right now. ` +
+      `Do not re-explain things the other side already knows.`;
 
     let ask;
     if (group) {
@@ -153,9 +172,11 @@ React to what is happening in the story and in this conversation.`;
 
     return [
       personas,
-      story ? `[Recent main story]\n${story}` : '',
+      up ? `[About ${user}]\n${cut(up, 600)}` : '',
+      story ? `[Recent main story, oldest first, newest last]\n${story}` : '',
       `[Current date and time] ${now}`,
       `[Phone conversation so far]\n${msgs || '(no messages yet)'}`,
+      continuity,
       ask,
     ].filter(Boolean).join('\n\n');
   }
@@ -195,6 +216,58 @@ React to what is happening in the story and in this conversation.`;
     return out.map(o => ({ from: o.from, text: unquote(o.text) })).filter(o => o.text).slice(0, 5);
   }
 
+  // If a reply ran into the token limit it ends mid-sentence: drop the unfinished tail.
+  function dropCutTail(raw, budget) {
+    const text = String(raw || '').trim();
+    if (!text || text.length / 3.6 < budget * 0.85) return text;
+    if (/[.!?…"”')\]~]\s*$/.test(text) || /\p{Extended_Pictographic}\s*$/u.test(text)) return text;
+    let idx = text.lastIndexOf('\n');
+    for (const m of text.matchAll(/[.!?…]["”')\]]*(?=\s)/g)) idx = Math.max(idx, m.index + m[0].length);
+    return idx > text.length * 0.3 ? text.slice(0, idx).trim() : text;
+  }
+
+  // ---------- main chat awareness ----------
+  function logSources() {
+    const c = ctx(), s = S();
+    if (c.groupId) {
+      return s.groupEnabled ? [{ key: 'group:' + c.groupId, label: 'the group chat', group: true }] : [];
+    }
+    if (c.characterId === undefined || c.characterId === null) return [];
+    const ch = c.characters[c.characterId];
+    if (!ch) return [];
+    const cardKey = ch.avatar || ch.name;
+    const cts = contactsFor(ch, cardKey);
+    const out = cts.map(ct => ({ key: ct.main ? cardKey : cardKey + '::' + ct.name, label: ct.name }));
+    if (cts.length > 1) out.push({ key: cardKey + '::*', label: 'the card\'s group text', group: true });
+    return out;
+  }
+
+  function buildLog() {
+    const s = S(), user = ctx().name1 || 'User';
+    const entries = [];
+    for (const src of logSources()) {
+      for (const m of (s.threads[src.key] || []).slice(-s.injectCount)) {
+        const line = m.role === 'user'
+          ? `${user} → ${src.label}: ${m.text}`
+          : src.group ? `${m.from || src.label} (in ${src.label}): ${m.text}` : `${m.from || src.label} → ${user}: ${m.text}`;
+        entries.push({ ts: m.ts, line });
+      }
+    }
+    if (!entries.length) return '';
+    entries.sort((a, b) => a.ts - b.ts);
+    const lines = entries.slice(-s.injectCount).map(e => e.line.replace(/\n+/g, ' / '));
+    return `[Phone texts, oldest first. These were sent by phone, outside the scene. The people in them know their own texts; anyone else only knows them if told or if they saw the screen. Treat them as real events and stay consistent with them.]\n` + lines.join('\n');
+  }
+
+  function updateInjection() {
+    try {
+      const c = ctx(), s = S();
+      if (typeof c.setExtensionPrompt !== 'function') return;
+      const text = s.enabled && s.inject ? buildLog() : '';
+      c.setExtensionPrompt('phone_lite_log', text, 1, 1, false, 0);   // IN_CHAT, depth 1, system role
+    } catch (e) { console.warn('[PhoneLite] injection failed', e); }
+  }
+
   // ---------- core actions ----------
   async function reply(reason) {
     const t = target();
@@ -202,7 +275,8 @@ React to what is happening in the story and in this conversation.`;
     busy = true; setTyping(true);
     try {
       const sys = fill(t.kind === 'group' ? S().groupPrompt : S().systemPrompt, t);
-      const raw = await generate(buildPrompt(t, reason), sys, t.kind === 'group');
+      const budget = S().maxTokens * (t.kind === 'group' ? 2 : 1);
+      const raw = dropCutTail(await generate(buildPrompt(t, reason), sys, t.kind === 'group'), budget);
       const parts = parseReply(raw, t);
       if (!parts.length) throw new Error('empty reply');
       for (const p of parts) thread(t.key).push({ role: 'char', from: p.from, text: p.text, ts: Date.now() });
@@ -461,7 +535,10 @@ React to what is happening in the story and in this conversation.`;
     <label>Quiet hours end (0-23) <input type="number" id="phl_quietEnd" class="text_pole" min="0" max="23"></label>
     <label>Max self-started texts per day <input type="number" id="phl_dailyCap" class="text_pole" min="0"></label>
     <label>Phone messages sent to the model <input type="number" id="phl_historyDepth" class="text_pole" min="2"></label>
-    <label>Main-story messages sent to the model <input type="number" id="phl_storyDepth" class="text_pole" min="0"></label>
+    <label>Main-story messages the phone characters can see <input type="number" id="phl_storyDepth" class="text_pole" min="0"></label>
+    <label>Max characters kept per main-story message <input type="number" id="phl_storyChars" class="text_pole" min="100"></label>
+    <label class="checkbox_label"><input type="checkbox" id="phl_inject"><span>Let the main chat see recent phone texts</span></label>
+    <label>Recent phone lines shown to the main chat <input type="number" id="phl_injectCount" class="text_pole" min="1"></label>
     <label>Max reply tokens (doubled for group replies) <input type="number" id="phl_maxTokens" class="text_pole" min="50"></label>
     <label>Solo system prompt ({{char}} / {{user}})
       <textarea id="phl_systemPrompt" class="text_pole" rows="7"></textarea></label>
@@ -477,7 +554,8 @@ React to what is happening in the story and in this conversation.`;
     bindCheck('enabled', applyEnabled);
     bindCheck('groupEnabled', render);
     bindCheck('initiative');
-    for (const k of ['silenceMin', 'quietStart', 'quietEnd', 'dailyCap', 'historyDepth', 'storyDepth', 'maxTokens']) {
+    bindCheck('inject');
+    for (const k of ['silenceMin', 'quietStart', 'quietEnd', 'dailyCap', 'historyDepth', 'storyDepth', 'storyChars', 'injectCount', 'maxTokens']) {
       $('#phl_' + k).val(s[k]).on('change', e => {
         const v = parseInt(e.target.value, 10);
         if (!Number.isNaN(v)) { s[k] = v; save(); }
@@ -494,7 +572,9 @@ React to what is happening in the story and in this conversation.`;
     const x = ctx();
     buildSettings();
     buildUI();
-    x.eventSource.on(x.eventTypes?.CHAT_CHANGED || x.event_types.CHAT_CHANGED, render);
+    x.eventSource.on(x.eventTypes?.CHAT_CHANGED || x.event_types.CHAT_CHANGED, () => { render(); updateInjection(); });
+    try { x.registerMacro?.('phone_log', () => buildLog()); } catch (e) { /* optional */ }
+    updateInjection();
     setInterval(tick, 60000);
     console.log('[PhoneLite] loaded');
   });
