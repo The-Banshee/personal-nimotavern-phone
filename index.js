@@ -33,12 +33,14 @@ React to what is happening in the story and in this conversation.`;
     maxTokens: 300,
     systemPrompt: DEFAULT_PROMPT,
     groupPrompt: DEFAULT_GROUP_PROMPT,
+    casts: {},     // { [cardKey]: [{name, note}] } extra people living in one card
+    selected: {},  // { [cardKey]: contact name | '*' } last chosen contact
     threads: {},   // { [key]: [{role:'user'|'char', from, text, ts}] }
     daily: {},
   };
 
   let busy = false;
-  let panel, fab, msgsEl, nameEl, inputEl, sendBtn;
+  let panel, fab, msgsEl, nameEl, inputEl, sendBtn, contactEl, castBtn, castEl, castText;
 
   const ctx = () => SillyTavern.getContext();
   const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -71,7 +73,37 @@ React to what is happening in the story and in this conversation.`;
     if (c.characterId === undefined || c.characterId === null) return null;
     const ch = c.characters[c.characterId];
     if (!ch) return null;
-    return { key: ch.avatar || ch.name, name: ch.name, kind: 'solo', members: [{ name: ch.name, card: ch }] };
+    const cardKey = ch.avatar || ch.name;
+    const cts = contactsFor(ch, cardKey);
+    const sel = s.selected[cardKey];
+    if (sel === '*' && cts.length > 1) {
+      return {
+        key: cardKey + '::*', name: ch.name + ' & co', kind: 'group',
+        members: cts.map(ct => ({ name: ct.name, card: pseudoCard(ch, ct) })),
+        cardKey, contacts: cts, selected: '*',
+      };
+    }
+    const ct = cts.find(x => x.name === sel) || cts[0];
+    return {
+      key: ct.main ? cardKey : cardKey + '::' + ct.name,
+      name: ct.name, kind: 'solo',
+      members: [{ name: ct.name, card: pseudoCard(ch, ct) }],
+      cardKey, contacts: cts, selected: ct.name,
+    };
+  }
+
+  // People who live in one card: the card's main character plus the cast the user listed.
+  function contactsFor(ch, cardKey) {
+    const cast = S().casts[cardKey] || [];
+    return [{ name: ch.name, main: true, note: '' },
+      ...cast.map(n => ({ name: n.name, main: false, note: n.note || '' }))];
+  }
+  function pseudoCard(ch, ct) {
+    if (ct.main) return ch;
+    return {
+      description: `${ct.name}${ct.note ? ': ' + ct.note : ''}\n(Context from the card "${ch.name}":\n${cut(ch.description, 1200)})`,
+      personality: '',
+    };
   }
   const thread = (key) => (S().threads[key] ||= []);
 
@@ -255,10 +287,56 @@ React to what is happening in the story and in this conversation.`;
     if (sendBtn) sendBtn.disabled = on;
   }
 
+  function renderHeader(t) {
+    contactEl.innerHTML = '';
+    if (!t || !t.contacts) {
+      contactEl.style.display = 'none'; castBtn.style.display = 'none';
+      nameEl.style.display = '';
+      nameEl.textContent = t ? '👥 ' + t.name : 'No chat';
+      return;
+    }
+    nameEl.style.display = 'none'; contactEl.style.display = ''; castBtn.style.display = '';
+    for (const ct of t.contacts) contactEl.add(new Option(ct.name, ct.name));
+    if (t.contacts.length > 1) contactEl.add(new Option('👥 Everyone', '*'));
+    contactEl.value = t.selected;
+  }
+
+  function openCast() {
+    const t = target();
+    if (!t || !t.cardKey) return;
+    const cast = S().casts[t.cardKey] || [];
+    castText.value = cast.map(n => n.note ? `${n.name}: ${n.note}` : n.name).join('\n');
+    castEl.classList.add('phl-open');
+    castText.focus();
+  }
+  function saveCast() {
+    const t = target();
+    if (!t || !t.cardKey) return;
+    const mainName = t.contacts[0].name.toLowerCase();
+    const seen = new Set();
+    const cast = [];
+    for (const line of castText.value.split('\n')) {
+      const i = line.indexOf(':');
+      const name = (i < 0 ? line : line.slice(0, i)).trim();
+      const note = i < 0 ? '' : line.slice(i + 1).trim();
+      const k = name.toLowerCase();
+      if (!name || k === mainName || seen.has(k)) continue;
+      seen.add(k); cast.push({ name, note });
+    }
+    const s = S();
+    s.casts[t.cardKey] = cast;
+    if (s.selected[t.cardKey] && s.selected[t.cardKey] !== '*' && !seen.has(String(s.selected[t.cardKey]).toLowerCase()) && s.selected[t.cardKey].toLowerCase() !== mainName) {
+      delete s.selected[t.cardKey];
+    }
+    save();
+    castEl.classList.remove('phl-open');
+    render();
+  }
+
   function render() {
     if (!panel) return;
     const t = target();
-    nameEl.textContent = t ? (t.kind === 'group' ? '👥 ' : '') + t.name : 'No chat';
+    renderHeader(t);
     msgsEl.innerHTML = '';
     if (!t) {
       const empty = document.createElement('div');
@@ -312,6 +390,8 @@ React to what is happening in the story and in this conversation.`;
     panel.innerHTML = `
       <div class="phl-head">
         <span class="phl-name"></span>
+        <select class="phl-contact" title="Who to text"></select>
+        <button class="phl-cast-btn" title="Edit the cast (other people on this card)">👥</button>
         <button class="phl-reroll" title="Reroll last reply">🔄</button>
         <button class="phl-clear" title="Clear thread">🗑</button>
         <button class="phl-close" title="Close">✕</button>
@@ -320,10 +400,31 @@ React to what is happening in the story and in this conversation.`;
       <div class="phl-input">
         <textarea placeholder="Text…"></textarea>
         <button class="phl-send">Send</button>
+      </div>
+      <div class="phl-cast">
+        <b>People on this card</b>
+        <small>One per line. Optionally add a short description after a colon, e.g.<br>Mara: the sharp-tongued innkeeper</small>
+        <textarea class="phl-cast-text" placeholder="Name: short description"></textarea>
+        <div class="phl-cast-row">
+          <button class="phl-cast-save">Save</button>
+          <button class="phl-cast-cancel">Cancel</button>
+        </div>
       </div>`;
     document.body.append(fab, panel);
 
     nameEl = panel.querySelector('.phl-name');
+    contactEl = panel.querySelector('.phl-contact');
+    castBtn = panel.querySelector('.phl-cast-btn');
+    castEl = panel.querySelector('.phl-cast');
+    castText = panel.querySelector('.phl-cast-text');
+    contactEl.onchange = () => {
+      const t = target();
+      if (!t || !t.cardKey) return;
+      S().selected[t.cardKey] = contactEl.value; save(); render();
+    };
+    castBtn.onclick = openCast;
+    panel.querySelector('.phl-cast-save').onclick = saveCast;
+    panel.querySelector('.phl-cast-cancel').onclick = () => castEl.classList.remove('phl-open');
     msgsEl = panel.querySelector('.phl-msgs');
     inputEl = panel.querySelector('textarea');
     sendBtn = panel.querySelector('.phl-send');
