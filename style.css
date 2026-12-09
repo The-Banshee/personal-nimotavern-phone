@@ -1,0 +1,56 @@
+#phl-fab {
+  position: fixed; right: 18px; bottom: 90px; z-index: 3000;
+  width: 48px; height: 48px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 22px; cursor: pointer; user-select: none;
+  background: linear-gradient(135deg, #67408E, #4E70B0);
+  color: #E3D8EE; border: 1px solid rgba(206,195,218,.45);
+  box-shadow: 0 0 12px rgba(103,64,142,.55);
+}
+#phl-fab .phl-dot {
+  display: none; position: absolute; top: 4px; right: 4px;
+  width: 12px; height: 12px; border-radius: 50%; background: #ff5c7a;
+}
+#phl-fab.phl-unread .phl-dot { display: block; }
+
+#phl-panel {
+  position: fixed; right: 18px; bottom: 150px; z-index: 3000;
+  width: min(340px, calc(100vw - 24px)); height: min(480px, 70vh);
+  display: none; flex-direction: column; overflow: hidden;
+  border-radius: 16px; background: #14101a; color: #e6dff0;
+  border: 1px solid rgba(180,150,200,.35);
+  box-shadow: 0 8px 32px rgba(0,0,0,.55);
+}
+#phl-panel.phl-open { display: flex; }
+
+.phl-head {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  background: rgba(103,64,142,.35); border-bottom: 1px solid rgba(180,150,200,.25);
+}
+.phl-head .phl-name { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phl-head button { background: none; border: none; color: inherit; cursor: pointer; font-size: 15px; opacity: .8; }
+.phl-head button:hover { opacity: 1; }
+
+.phl-msgs { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.phl-msg {
+  max-width: 80%; padding: 6px 12px; border-radius: 14px; line-height: 1.4;
+  white-space: pre-wrap; word-break: break-word; font-size: .92em;
+}
+.phl-msg.phl-char { align-self: flex-start; background: rgba(103,64,142,.35); border: 1px solid rgba(180,150,200,.35); }
+.phl-msg.phl-user { align-self: flex-end; background: rgba(78,112,176,.45); border: 1px solid rgba(150,180,230,.35); }
+.phl-msg .phl-time { display: block; font-size: .7em; opacity: .55; margin-top: 2px; }
+.phl-typing { align-self: flex-start; opacity: .6; font-style: italic; font-size: .85em; }
+.phl-empty { margin: auto; opacity: .5; text-align: center; font-size: .9em; }
+
+.phl-input { display: flex; gap: 6px; padding: 8px; border-top: 1px solid rgba(180,150,200,.25); }
+.phl-input textarea {
+  flex: 1; resize: none; height: 38px; border-radius: 12px; padding: 7px 10px;
+  background: rgba(255,255,255,.06); color: inherit; border: 1px solid rgba(180,150,200,.3);
+}
+.phl-input button {
+  border: none; border-radius: 12px; padding: 0 14px; cursor: pointer;
+  background: linear-gradient(135deg, #67408E, #4E70B0); color: #E3D8EE;
+}
+.phl-input button:disabled { opacity: .5; cursor: default; }
+
+.phl-from { align-self: flex-start; font-size: .72em; opacity: .65; margin: 4px 0 -2px 6px; }
