@@ -31,6 +31,8 @@ React to what is happening in the story and in this conversation.`;
     historyDepth: 12,
     storyDepth: 20,      // main-chat messages the phone characters can see
     storyChars: 1000,    // max characters kept per main-chat message
+    awayOnly: true,      // they only text first when not in the same place as you
+    reactInScene: true,  // after you text someone who is in the scene, the main chat reacts
     inject: true,        // feed recent phone texts back into the main chat
     injectCount: 12,     // how many recent phone lines to feed back
     maxTokens: 600,
@@ -193,8 +195,8 @@ React to what is happening in the story and in this conversation.`;
     ].filter(Boolean).join('\n\n');
   }
 
-  async function generate(prompt, systemPrompt, group) {
-    const x = ctx(), len = S().maxTokens * (group ? 2 : 1);
+  async function generate(prompt, systemPrompt, group, lenOverride) {
+    const x = ctx(), len = lenOverride || S().maxTokens * (group ? 2 : 1);
     try {
       return await x.generateRaw({ prompt, systemPrompt, responseLength: len });
     } catch (e) {
@@ -282,9 +284,15 @@ React to what is happening in the story and in this conversation.`;
   }
 
   // ---------- core actions ----------
-  async function reply(reason) {
-    const t = target();
-    if (!t || busy) return;
+  async function reply(reason, only, noReact) {
+    const t0 = target();
+    if (!t0 || busy) return;
+    let t = t0;
+    if (only && only.length) {
+      const ms = t0.members.filter(m => only.includes(m.name));
+      if (ms.length) t = { ...t0, members: ms };
+    }
+    let ok = false;
     busy = true; setTyping(true);
     try {
       const sys = fill(t.kind === 'group' ? S().groupPrompt : S().systemPrompt, t);
@@ -295,12 +303,14 @@ React to what is happening in the story and in this conversation.`;
       for (const p of parts) thread(t.key).push({ role: 'char', from: p.from, text: p.text, ts: Date.now() });
       save();
       if (!panel.classList.contains('phl-open')) fab.classList.add('phl-unread');
+      ok = true;
     } catch (e) {
       console.error('[PhoneLite]', e);
       toastr.error('Phone Lite: reply failed (see console)');
     } finally {
       busy = false; setTyping(false); render();
     }
+    if (ok && !reason && !noReact && S().reactInScene) reactInMain(t0);
   }
 
   async function sendUser() {
@@ -318,7 +328,7 @@ React to what is happening in the story and in this conversation.`;
     const th = thread(t.key);
     while (th.length && th.at(-1).role === 'char') th.pop();
     save(); render();
-    await reply(th.length ? undefined : 'They feel like texting.');
+    await reply(th.length ? undefined : 'They feel like texting.', undefined, true);
   }
 
   function clearThread() {
@@ -328,6 +338,83 @@ React to what is happening in the story and in this conversation.`;
     save(); render();
   }
 
+  // ---------- scene presence & in-scene reactions ----------
+  // Asks the model which of the target's people are physically with the user right now.
+  // Returns an array of names (possibly empty), or null if it could not tell.
+  async function presentMembers(t) {
+    const x = ctx(), s = S(), user = x.name1 || 'User';
+    const story = (x.chat || [])
+      .filter(m => !m.is_system && m.mes)
+      .slice(-Math.min(s.storyDepth, 12))
+      .map(m => `${m.name}: ${cut(m.mes, s.storyChars)}`)
+      .join('\n');
+    if (!story) return [];
+    const names = t.members.map(m => m.name);
+    const prompt =
+      `[Recent main story, oldest first]\n${story}\n\n` +
+      `Based only on the story above, which of these people are physically in the same place as ${user} right now, ` +
+      `close enough to see and talk to them in person? People: ${names.join(', ')}.\n` +
+      `Answer with only their names, comma separated, or NONE.`;
+    try {
+      const raw = String(await generate(prompt, 'You are a strict story-state tracker. Reply with only the requested names or NONE. No explanation.', false, 300) || '');
+      const found = names.filter(n => new RegExp('(^|[^\\w])' + esc(n) + '($|[^\\w])', 'i').test(raw));
+      if (found.length) return found;
+      return /\bnone\b/i.test(raw) ? [] : null;
+    } catch (e) {
+      console.warn('[PhoneLite] presence check failed', e);
+      return null;
+    }
+  }
+
+  let reactTimer = null;
+  function clearReaction() {
+    clearTimeout(reactTimer); reactTimer = null;
+    try { ctx().setExtensionPrompt('phone_lite_react', '', 1, 0, false, 0); } catch (e) { /* ignore */ }
+  }
+
+  function mainIsGenerating() {
+    const stop = document.getElementById('mes_stop');
+    return !!(stop && getComputedStyle(stop).display !== 'none');
+  }
+
+  // After a text exchange: if the people texted are in the scene with the user,
+  // make the main chat react to it without the user sending anything there.
+  async function reactInMain(t) {
+    try {
+      const x = ctx(), user = x.name1 || 'User';
+      if (mainIsGenerating()) return;
+      const present = await presentMembers(t);
+      if (!present || !present.length || mainIsGenerating()) return;
+
+      // the latest exchange: the user's last text and whatever came after it
+      const th = thread(t.key);
+      let i = th.length - 1;
+      while (i >= 0 && th[i].role !== 'user') i--;
+      const recent = th.slice(Math.max(0, i)).slice(-6)
+        .map(m => m.role === 'user' ? `${user} texted: "${m.text}"` : `${m.from || t.name} replied by text: "${m.text}"`)
+        .join('\n');
+
+      const list = present.join(' and ');
+      const text =
+        `[Phone event] Just now, by phone:\n${recent}\n` +
+        `${list} ${present.length > 1 ? 'are' : 'is'} in the same place as ${user}. Continue the scene from ${list}'s side: ` +
+        `show their immediate physical reaction to this exchange (noticing the phone, reading or typing, a glance at ${user}, ` +
+        `an expression, a gesture), consistent with their personality and the setting. ` +
+        `Do not write ${user}'s actions, words or thoughts, and do not just repeat the texts word for word.`;
+
+      x.setExtensionPrompt('phone_lite_react', text, 1, 0, false, 0);   // IN_CHAT, depth 0
+      clearTimeout(reactTimer);
+      reactTimer = setTimeout(clearReaction, 20000);   // safety: cleared when generation starts/ends
+      if (typeof x.executeSlashCommandsWithOptions === 'function') await x.executeSlashCommandsWithOptions('/trigger');
+      else if (typeof x.executeSlashCommands === 'function') await x.executeSlashCommands('/trigger');
+      else if (typeof x.generate === 'function') await x.generate('normal');
+      else clearReaction();
+    } catch (e) {
+      console.warn('[PhoneLite] in-scene reaction failed', e);
+      clearReaction();
+    }
+  }
+
   // ---------- initiative ----------
   function inQuiet(h) {
     const { quietStart: a, quietEnd: b } = S();
@@ -335,9 +422,12 @@ React to what is happening in the story and in this conversation.`;
     return a > b ? (h >= a || h < b) : (h >= a && h < b);
   }
 
-  function tick() {
+  let ticking = false;
+  const presenceCache = {};   // { [key]: ts } last time everyone was found to be with the user
+
+  async function tick() {
     const s = S(), t = target();
-    if (!s.enabled || !s.initiative || busy || !t) return;
+    if (!s.enabled || !s.initiative || busy || ticking || !t) return;
     const now = new Date();
     if (inQuiet(now.getHours())) return;
 
@@ -357,8 +447,22 @@ React to what is happening in the story and in this conversation.`;
     const reason = last && last.role === 'char'
       ? `They wrote last and never got an answer; ${mins} minutes have passed.`
       : `The conversation has been quiet for ${mins} minutes and they want to reach out.`;
+    let only;
+    if (s.awayOnly) {
+      // someone who is in the scene with the user shouldn't text them; re-check at most every 10 minutes
+      if (presenceCache[t.key] && Date.now() - presenceCache[t.key] < 600000) return;
+      ticking = true;
+      try {
+        const present = await presentMembers(t);
+        if (present === null) return;                       // couldn't tell: don't text
+        const absent = t.members.map(m => m.name).filter(n => !present.includes(n));
+        if (!absent.length) { presenceCache[t.key] = Date.now(); return; }
+        if (t.kind === 'group') only = absent;
+      } finally { ticking = false; }
+      if (busy) return;
+    }
     d.count++; save();
-    reply(reason);
+    reply(reason, only);
   }
 
   // ---------- UI ----------
@@ -639,6 +743,8 @@ React to what is happening in the story and in this conversation.`;
     <label class="checkbox_label"><input type="checkbox" id="phl_enabled"><span>Enable phone</span></label>
     <label class="checkbox_label"><input type="checkbox" id="phl_groupEnabled"><span>Group thread (shared conversation when a group chat is open)</span></label>
     <label class="checkbox_label"><input type="checkbox" id="phl_initiative"><span>They can text first</span></label>
+    <label class="checkbox_label"><input type="checkbox" id="phl_awayOnly"><span>...but only when they are not in the same place as you (extra model call)</span></label>
+    <label class="checkbox_label"><input type="checkbox" id="phl_reactInScene"><span>After I text someone who is in the scene with me, the main chat reacts on its own (extra model calls)</span></label>
     <label>Minutes of silence before they text first <input type="number" id="phl_silenceMin" class="text_pole" min="5"></label>
     <label>Quiet hours start (0-23) <input type="number" id="phl_quietStart" class="text_pole" min="0" max="23"></label>
     <label>Quiet hours end (0-23) <input type="number" id="phl_quietEnd" class="text_pole" min="0" max="23"></label>
@@ -664,6 +770,8 @@ React to what is happening in the story and in this conversation.`;
     bindCheck('groupEnabled', render);
     bindCheck('initiative');
     bindCheck('inject');
+    bindCheck('awayOnly');
+    bindCheck('reactInScene');
     for (const k of ['silenceMin', 'quietStart', 'quietEnd', 'dailyCap', 'historyDepth', 'storyDepth', 'storyChars', 'injectCount', 'maxTokens']) {
       $('#phl_' + k).val(s[k]).on('change', e => {
         const v = parseInt(e.target.value, 10);
@@ -684,6 +792,9 @@ React to what is happening in the story and in this conversation.`;
     x.eventSource.on(x.eventTypes?.CHAT_CHANGED || x.event_types.CHAT_CHANGED, () => { render(); updateInjection(); });
     try { x.registerMacro?.('phone_log', () => buildLog()); } catch (e) { /* optional */ }
     updateInjection();
+    const evs = x.eventTypes || x.event_types || {};
+    for (const n of ['GENERATION_ENDED', 'GENERATION_STOPPED']) if (evs[n]) x.eventSource.on(evs[n], clearReaction);
+    if (evs.GENERATION_STARTED) x.eventSource.on(evs.GENERATION_STARTED, () => { clearTimeout(reactTimer); reactTimer = null; });
     setInterval(tick, 60000);
     console.log('[PhoneLite] loaded');
   });
