@@ -40,6 +40,7 @@ React to what is happening in the story and in this conversation.`;
     systemPrompt: DEFAULT_PROMPT,
     groupPrompt: DEFAULT_GROUP_PROMPT,
     groups: {},    // { [cardKey]: [{id, name, members:[contact names]}] } custom group texts
+    fabPos: null,  // {x, y} where the 📱 button was dragged to
     casts: {},     // { [cardKey]: [{name, note}] } extra people living in one card
     selected: {},  // { [cardKey]: contact name | '*' } last chosen contact
     threads: {},   // { [key]: [{role:'user'|'char', from, text, ts}] }
@@ -655,17 +656,78 @@ React to what is happening in the story and in this conversation.`;
     msgsEl.scrollTop = msgsEl.scrollHeight;
   }
 
+  const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
+  const isNarrow = () => window.matchMedia('(max-width: 700px)').matches;
+
+  // On phones the panel is a full-screen sheet that must shrink when the keyboard opens.
+  function fitPanel() {
+    if (!panel) return;
+    const vv = window.visualViewport;
+    if (isNarrow() && panel.classList.contains('phl-open') && vv) {
+      panel.style.height = vv.height + 'px';
+      panel.style.top = vv.offsetTop + 'px';
+      panel.style.bottom = 'auto';
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+    } else {
+      panel.style.height = ''; panel.style.top = ''; panel.style.bottom = '';
+    }
+  }
+
   function togglePanel(force) {
     const open = force ?? !panel.classList.contains('phl-open');
     panel.classList.toggle('phl-open', open);
-    if (open) { fab.classList.remove('phl-unread'); render(); inputEl.focus(); }
+    if (open) { fab.classList.remove('phl-unread'); render(); if (!isTouch()) inputEl.focus(); }
+    fitPanel();
+  }
+
+  // Drag the 📱 button anywhere so it never sits on top of the main UI; a tap opens the phone.
+  function placeFab(x, y) {
+    const w = fab.offsetWidth || 48, h = fab.offsetHeight || 48;
+    x = Math.min(Math.max(0, x), Math.max(0, window.innerWidth - w));
+    y = Math.min(Math.max(0, y), Math.max(0, window.innerHeight - h));
+    fab.style.left = x + 'px'; fab.style.top = y + 'px';
+    fab.style.right = 'auto'; fab.style.bottom = 'auto';
+    return { x, y };
+  }
+
+  function setupFab() {
+    let dragging = false, moved = false, pid = null, sx = 0, sy = 0, ox = 0, oy = 0;
+    fab.addEventListener('pointerdown', e => {
+      dragging = true; moved = false; pid = e.pointerId; sx = e.clientX; sy = e.clientY;
+      const r = fab.getBoundingClientRect(); ox = r.left; oy = r.top;
+      try { fab.setPointerCapture(pid); } catch (err) { /* ignore */ }
+    });
+    fab.addEventListener('pointermove', e => {
+      if (!dragging) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      if (!moved && Math.hypot(dx, dy) < 8) return;
+      moved = true;
+      placeFab(ox + dx, oy + dy);
+    });
+    fab.addEventListener('pointerup', () => {
+      if (!dragging) return;
+      dragging = false;
+      try { fab.releasePointerCapture(pid); } catch (err) { /* ignore */ }
+      if (moved) {
+        const r = fab.getBoundingClientRect();
+        S().fabPos = { x: r.left, y: r.top }; save();
+      } else togglePanel();
+    });
+    fab.addEventListener('pointercancel', () => { dragging = false; });
+
+    const restore = () => { const pos = S().fabPos; if (pos) placeFab(pos.x, pos.y); };
+    restore();
+    window.addEventListener('resize', () => { restore(); fitPanel(); });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', fitPanel);
+      window.visualViewport.addEventListener('scroll', fitPanel);
+    }
   }
 
   function buildUI() {
     fab = document.createElement('div');
     fab.id = 'phl-fab'; fab.title = 'Phone';
     fab.innerHTML = '📱<span class="phl-dot"></span>';
-    fab.addEventListener('click', () => togglePanel());
 
     panel = document.createElement('div');
     panel.id = 'phl-panel';
@@ -720,8 +782,10 @@ React to what is happening in the story and in this conversation.`;
     panel.querySelector('.phl-clear').onclick = clearThread;
     sendBtn.onclick = sendUser;
     inputEl.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendUser(); }
+      // on phones Enter is a newline; the Send button sends
+      if (e.key === 'Enter' && !e.shiftKey && !isTouch()) { e.preventDefault(); sendUser(); }
     });
+    setupFab();
     applyEnabled();
   }
 
